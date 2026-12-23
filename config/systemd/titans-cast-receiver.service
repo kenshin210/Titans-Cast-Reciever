@@ -1,0 +1,20 @@
+[Unit]
+Description=Titans Cast Receiver (Google Cast receiver for Chrome)
+Documentation=file:///usr/share/doc/titans-cast-receiver/README.md
+# Video/audio playback needs the desktop session (DISPLAY/WAYLAND_DISPLAY).
+PartOf=graphical-session.target
+After=graphical-session.target network-online.target avahi-daemon.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Uses ~/.config/titans-cast-receiver/config.json (created on first run).
+ExecStart=/usr/bin/titans-cast-receiver
+Restart=on-failure
+RestartSec=3
+# Stop the Open Screen child and avahi-publish too.
+KillMode=control-group
+TimeoutStopSec=10
+
+[Install]
+WantedBy=graphical-session.target

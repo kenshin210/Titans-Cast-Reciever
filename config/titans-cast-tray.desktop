@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Titans Cast Receiver
+Comment=Manage the Titans Cast receiver from the system tray
+Exec=titans-cast-tray
+TryExec=titans-cast-tray
+Icon=video-display
+Terminal=false
+Categories=AudioVideo;

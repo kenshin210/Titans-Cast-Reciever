@@ -1,0 +1,131 @@
+diff --git a/native/castbridge/daemon.cc b/native/castbridge/daemon.cc
+index c14d67a..3b789ba 100644
+--- a/native/castbridge/daemon.cc
++++ b/native/castbridge/daemon.cc
+@@ -6,10 +6,13 @@
+ #include <cctype>
+ #include <chrono>
+ #include <csignal>
++#include <cstdlib>
+ #include <future>
+ #include <string>
+ #include <thread>
+ 
++#include <unistd.h>
++
+ #include "cast/castbridge/device_lister.h"
+ #include "cast/castbridge/ipc_server.h"
+ #include "cast/castbridge/media_controller.h"
+@@ -244,6 +247,44 @@ bool ResolveDevice(DeviceLister& lister,
+   return false;
+ }
+ 
++// Titans Cast Receiver (an Open Screen standalone receiver) is not
++// Google-certified: it presents a chain rooted in a local developer
++// certificate. For such a device, return that certificate so cast_sender can
++// trust it; for everything else return "" (Google's Cast root).
++// $CASTBRIDGE_DEVELOPER_CERT overrides the default Titans location.
++std::string DeveloperCertificateFor(DeviceLister& lister, const std::string& ip) {
++  bool developer_receiver = false;
++  for (const Device& d : lister.Snapshot()) {
++    if (d.ip == ip && (d.model.rfind("Titans", 0) == 0 ||
++                       d.id.rfind("titans-", 0) == 0)) {
++      developer_receiver = true;
++      break;
++    }
++  }
++  if (!developer_receiver) {
++    return "";
++  }
++  if (const char* env = std::getenv("CASTBRIDGE_DEVELOPER_CERT"); env && *env) {
++    return env;
++  }
++  const char* xdg = std::getenv("XDG_CONFIG_HOME");
++  const char* home = std::getenv("HOME");
++  std::string base = (xdg && *xdg) ? std::string(xdg)
++                     : (home && *home) ? std::string(home) + "/.config"
++                                       : std::string();
++  if (base.empty()) {
++    return "";
++  }
++  std::string path =
++      base + "/titans-cast-receiver/certs/cast-developer-root.crt";
++  if (access(path.c_str(), R_OK) != 0) {
++    OSP_LOG_WARN << "Titans receiver at " << ip << " but no developer "
++                 << "certificate at " << path;
++    return "";
++  }
++  return path;
++}
++
+ // --- per-action handlers -----------------------------------------------------
+ // Sync handlers fill *resp (the dispatcher sends it); async handlers send the
+ // reply themselves from their completion callback and return true.
+@@ -282,6 +323,7 @@ void HandleMirrorWindow(DeviceLister& lister,
+     return;
+   }
+   const std::string label = w.title.empty() ? w.app_class : w.title;
++  mirror.SetDeveloperCertificate(DeveloperCertificateFor(lister, ip));
+   std::string e =
+       mirror.StartWindow(ip, w.address, w.pid, w.app_class, label, name);
+   if (e.empty()) {
+@@ -309,6 +351,7 @@ void HandleMirrorScreen(DeviceLister& lister,
+     return;
+   }
+   std::string output = args.get("output", "").asString();
++  mirror.SetDeveloperCertificate(DeveloperCertificateFor(lister, ip));
+   std::string e = mirror.StartScreen(ip, output, name);
+   if (e.empty()) {
+     Json::Value data(Json::objectValue);
+diff --git a/native/castbridge/mirror_controller.cc b/native/castbridge/mirror_controller.cc
+index bca5693..61f3099 100644
+--- a/native/castbridge/mirror_controller.cc
++++ b/native/castbridge/mirror_controller.cc
+@@ -135,6 +135,10 @@ std::string MirrorController::Launch(const std::string& ip,
+   const std::string log = LogPath();
+ 
+   std::vector<std::string> args = {bin, "-c", "h264", "-m", bitrate};
++  if (!developer_cert_.empty()) {
++    args.push_back("-d");
++    args.push_back(developer_cert_);
++  }
+   std::string pid_str;
+   if (audio_pid > 0) {
+     pid_str = std::to_string(audio_pid);
+@@ -216,6 +220,11 @@ std::string MirrorController::Launch(const std::string& ip,
+   return last_err;
+ }
+ 
++void MirrorController::SetDeveloperCertificate(const std::string& path) {
++  std::lock_guard<std::mutex> lifecycle(lifecycle_mutex_);
++  developer_cert_ = path;
++}
++
+ std::string MirrorController::StartWindow(const std::string& ip,
+                                           const std::string& address,
+                                           int audio_pid,
+diff --git a/native/castbridge/mirror_controller.h b/native/castbridge/mirror_controller.h
+index 842e85a..8ba66ae 100644
+--- a/native/castbridge/mirror_controller.h
++++ b/native/castbridge/mirror_controller.h
+@@ -42,6 +42,12 @@ class MirrorController {
+                           const std::string& output,
+                           const std::string& device);
+ 
++  // Developer root certificate to trust for the next Start*() (passed to
++  // cast_sender as -d), or empty to use Google's Cast root. Set per launch:
++  // -d replaces the trust store, so it must only be used for receivers that
++  // present a developer chain (e.g. Titans Cast Receiver).
++  void SetDeveloperCertificate(const std::string& path);
++
+   void Stop();
+   // Stop without blocking the caller (safe from the IPC thread). The worker is
+   // tracked and joined in the destructor, so it cannot outlive this object.
+@@ -63,6 +69,7 @@ class MirrorController {
+   std::mutex
+       lifecycle_mutex_;  // serializes Start/Stop (held across blocking ops)
+   std::mutex mutex_;     // guards pid_/gen_/status_ (fast; used by GetStatus)
++  std::string developer_cert_;  // guarded by lifecycle_mutex_
+   pid_t pid_ = -1;
+   uint64_t gen_ = 0;  // bumped on each start/stop to invalidate stale monitors
+   Status status_;

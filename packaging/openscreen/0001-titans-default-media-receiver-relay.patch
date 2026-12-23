@@ -1,0 +1,392 @@
+diff --git a/cast/standalone_receiver/BUILD.gn b/cast/standalone_receiver/BUILD.gn
+index 755c228..08d3296 100644
+--- a/cast/standalone_receiver/BUILD.gn
++++ b/cast/standalone_receiver/BUILD.gn
+@@ -21,6 +21,8 @@ openscreen_source_set("cast_receiver_lib") {
+ 
+   sources = [
+     "cast_service.cc",
++    "media_relay_application.cc",
++    "media_relay_application.h",
+     "mirroring_application.cc",
+     "mirroring_application.h",
+     "simple_remoting_receiver.cc",
+diff --git a/cast/standalone_receiver/cast_service.cc b/cast/standalone_receiver/cast_service.cc
+index 9867c2f..fa571e5 100644
+--- a/cast/standalone_receiver/cast_service.cc
++++ b/cast/standalone_receiver/cast_service.cc
+@@ -51,6 +51,7 @@ CastService::CastService(CastService::Configuration config)
+                              config.enable_dscp,
+                              config.enable_input_events,
+                              config.enable_data_channels),
++      media_relay_application_(*config.task_runner, agent_),
+       socket_factory_(agent_, *agent_.cast_socket_client()),
+       connection_factory_(
+           TlsConnectionFactory::CreateFactory(socket_factory_,
+diff --git a/cast/standalone_receiver/cast_service.h b/cast/standalone_receiver/cast_service.h
+index b772020..c80bfc5 100644
+--- a/cast/standalone_receiver/cast_service.h
++++ b/cast/standalone_receiver/cast_service.h
+@@ -13,6 +13,7 @@
+ #include "cast/receiver/application_agent.h"
+ #include "cast/receiver/channel/static_credentials.h"
+ #include "cast/receiver/public/receiver_socket_factory.h"
++#include "cast/standalone_receiver/media_relay_application.h"
+ #include "cast/standalone_receiver/mirroring_application.h"
+ #include "discovery/common/reporting_client.h"
+ #include "discovery/public/dns_sd_service_factory.h"
+@@ -101,6 +102,7 @@ class CastService final : public discovery::ReportingClient {
+ 
+   ApplicationAgent agent_;
+   MirroringApplication mirroring_application_;
++  MediaRelayApplication media_relay_application_;  // Titans addition
+   ReceiverSocketFactory socket_factory_;
+   std::unique_ptr<TlsConnectionFactory> connection_factory_;
+ 
+diff --git a/cast/standalone_receiver/media_relay_application.cc b/cast/standalone_receiver/media_relay_application.cc
+new file mode 100644
+index 0000000..8b0dac7
+--- /dev/null
++++ b/cast/standalone_receiver/media_relay_application.cc
+@@ -0,0 +1,263 @@
++// Titans Cast Receiver addition (not part of upstream Open Screen).
++
++#include "cast/standalone_receiver/media_relay_application.h"
++
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <unistd.h>
++
++#include <cerrno>
++#include <cstdlib>
++#include <cstring>
++#include <utility>
++
++#include "util/json/json_serialization.h"
++#include "util/osp_logging.h"
++
++namespace openscreen::cast {
++
++namespace {
++
++constexpr char kDefaultMediaReceiverAppId[] = "CC1AD845";
++constexpr char kMediaNamespace[] = "urn:x-cast:com.google.cast.media";
++constexpr char kDisplayName[] = "Default Media Receiver";
++
++std::string SocketPathFromEnv() {
++  const char* path = std::getenv("TITANS_MEDIA_SOCKET");
++  return (path && *path) ? std::string(path) : std::string();
++}
++
++std::string ToJsonLine(const json::Value& value) {
++  ErrorOr<std::string> text = json::Stringify(value);
++  if (!text.is_value()) {
++    return {};
++  }
++  std::string line = std::move(text.value());
++  // Stringify may pretty-print; the protocol is one JSON value per line.
++  std::string compact;
++  compact.reserve(line.size());
++  for (char c : line) {
++    if (c != '\n' && c != '\r') {
++      compact.push_back(c);
++    }
++  }
++  compact.push_back('\n');
++  return compact;
++}
++
++}  // namespace
++
++MediaRelayApplication::MediaRelayApplication(TaskRunner& task_runner,
++                                             ApplicationAgent& agent)
++    : task_runner_(task_runner),
++      agent_(agent),
++      socket_path_(SocketPathFromEnv()),
++      app_ids_({kDefaultMediaReceiverAppId}),
++      alive_(std::make_shared<std::atomic_bool>(true)) {
++  if (!socket_path_.empty()) {
++    agent_.RegisterApplication(this);
++    registered_ = true;
++    OSP_LOG_INFO << "[MediaRelay] Default Media Receiver relayed to "
++                 << socket_path_;
++  }
++}
++
++MediaRelayApplication::~MediaRelayApplication() {
++  alive_->store(false);
++  if (registered_) {
++    agent_.UnregisterApplication(this);  // may call Stop()
++  }
++  CloseSocket();
++}
++
++const std::vector<std::string>& MediaRelayApplication::GetAppIds() const {
++  return app_ids_;
++}
++
++bool MediaRelayApplication::Launch(const std::string& app_id,
++                                   const json::Value& app_params,
++                                   MessagePort* message_port) {
++  (void)app_params;
++  if (app_id != kDefaultMediaReceiverAppId || !message_port || port_) {
++    return false;
++  }
++  if (socket_path_.size() >= sizeof(sockaddr_un::sun_path)) {
++    OSP_LOG_ERROR << "[MediaRelay] socket path too long";
++    return false;
++  }
++  int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
++  if (fd < 0) {
++    OSP_LOG_ERROR << "[MediaRelay] socket(): " << std::strerror(errno);
++    return false;
++  }
++  sockaddr_un addr{};
++  addr.sun_family = AF_UNIX;
++  std::memcpy(addr.sun_path, socket_path_.c_str(), socket_path_.size() + 1);
++  if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
++    OSP_LOG_ERROR << "[MediaRelay] cannot reach media player at "
++                  << socket_path_ << ": " << std::strerror(errno);
++    ::close(fd);
++    return false;
++  }
++  fd_ = fd;
++
++  static int launch_count = 0;
++  ++launch_count;
++  session_id_ = "titans-media-session-" + std::to_string(launch_count);
++  source_id_ = "titans-media-" + std::to_string(launch_count);
++  port_ = message_port;
++  port_->SetClient(*this);
++
++  json::Value launch(json::objectValue);
++  launch["type"] = "launch";
++  launch["sessionId"] = session_id_;
++  WriteLine(ToJsonLine(launch));
++
++  reader_ = std::thread(&MediaRelayApplication::ReadLoop, this, fd, alive_);
++  OSP_LOG_INFO << "[MediaRelay] launched " << session_id_;
++  return true;
++}
++
++std::string MediaRelayApplication::GetSessionId() {
++  return port_ ? session_id_ : std::string();
++}
++
++std::string MediaRelayApplication::GetDisplayName() {
++  return port_ ? std::string(kDisplayName) : std::string();
++}
++
++std::vector<std::string> MediaRelayApplication::GetSupportedNamespaces() {
++  return {kMediaNamespace};
++}
++
++void MediaRelayApplication::Stop() {
++  if (!port_) {
++    return;
++  }
++  json::Value stop(json::objectValue);
++  stop["type"] = "stop";
++  WriteLine(ToJsonLine(stop));
++  port_->ResetClient();
++  port_ = nullptr;
++  CloseSocket();
++  OSP_LOG_INFO << "[MediaRelay] stopped " << session_id_;
++}
++
++void MediaRelayApplication::OnMessage(const std::string& source_id,
++                                      const std::string& message_namespace,
++                                      const std::string& message) {
++  if (message_namespace != kMediaNamespace) {
++    return;
++  }
++  json::Value line(json::objectValue);
++  line["type"] = "message";
++  line["source"] = source_id;
++  line["ns"] = message_namespace;
++  line["data"] = message;
++  if (!WriteLine(ToJsonLine(line))) {
++    OSP_LOG_ERROR << "[MediaRelay] media player connection lost";
++    agent_.StopApplicationIfRunning(this);  // calls Stop()
++  }
++}
++
++void MediaRelayApplication::OnError(const Error& error) {
++  OSP_LOG_ERROR << "[MediaRelay] message port error: " << error;
++}
++
++const std::string& MediaRelayApplication::source_id() {
++  return source_id_;
++}
++
++bool MediaRelayApplication::WriteLine(const std::string& line) {
++  if (fd_ < 0 || line.empty()) {
++    return false;
++  }
++  size_t written = 0;
++  while (written < line.size()) {
++    ssize_t n = ::send(fd_, line.data() + written, line.size() - written,
++                       MSG_NOSIGNAL);
++    if (n < 0) {
++      if (errno == EINTR) {
++        continue;
++      }
++      return false;
++    }
++    written += static_cast<size_t>(n);
++  }
++  return true;
++}
++
++void MediaRelayApplication::CloseSocket() {
++  if (fd_ >= 0) {
++    ::shutdown(fd_, SHUT_RDWR);  // unblocks the reader thread
++  }
++  if (reader_.joinable()) {
++    reader_.join();
++  }
++  if (fd_ >= 0) {
++    ::close(fd_);
++    fd_ = -1;
++  }
++}
++
++// Runs on its own thread; hands each complete line to the task runner, which
++// is the only thread allowed to touch the MessagePort.
++void MediaRelayApplication::ReadLoop(int fd,
++                                     std::shared_ptr<std::atomic_bool> alive) {
++  std::string pending;
++  char buffer[4096];
++  while (true) {
++    ssize_t n = ::recv(fd, buffer, sizeof(buffer), 0);
++    if (n < 0 && errno == EINTR) {
++      continue;
++    }
++    if (n <= 0) {
++      break;
++    }
++    pending.append(buffer, static_cast<size_t>(n));
++    size_t start = 0;
++    for (size_t nl; (nl = pending.find('\n', start)) != std::string::npos;
++         start = nl + 1) {
++      std::string line = pending.substr(start, nl - start);
++      task_runner_.PostTask([this, alive, line = std::move(line)] {
++        if (alive->load()) {
++          HandlePlayerLine(line);
++        }
++      });
++    }
++    pending.erase(0, start);
++    if (pending.size() > (1 << 20)) {
++      break;  // a runaway line; drop the connection
++    }
++  }
++  // Player went away: stop the app so senders see it end.
++  task_runner_.PostTask([this, alive] {
++    if (alive->load() && port_) {
++      agent_.StopApplicationIfRunning(this);
++    }
++  });
++}
++
++void MediaRelayApplication::HandlePlayerLine(const std::string& line) {
++  if (!port_ || line.empty()) {
++    return;
++  }
++  ErrorOr<json::Value> parsed = json::Parse(line);
++  if (!parsed.is_value() || !parsed.value().isObject()) {
++    OSP_LOG_WARN << "[MediaRelay] ignoring malformed line from player";
++    return;
++  }
++  const json::Value& value = parsed.value();
++  if (value.get("type", "").asString() != "message") {
++    return;
++  }
++  const std::string destination = value.get("destination", "*").asString();
++  const std::string ns = value.get("ns", kMediaNamespace).asString();
++  const std::string data = value.get("data", "").asString();
++  if (ns != kMediaNamespace || data.empty()) {
++    return;
++  }
++  port_->PostMessage(destination, ns, data);
++}
++
++}  // namespace openscreen::cast
+diff --git a/cast/standalone_receiver/media_relay_application.h b/cast/standalone_receiver/media_relay_application.h
+new file mode 100644
+index 0000000..25e130e
+--- /dev/null
++++ b/cast/standalone_receiver/media_relay_application.h
+@@ -0,0 +1,72 @@
++// Titans Cast Receiver addition (not part of upstream Open Screen).
++//
++// Registers the Cast "Default Media Receiver" app id and relays its
++// urn:x-cast:com.google.cast.media messages over a Unix socket to an external
++// media player (Titans), as newline-delimited JSON:
++//   receiver -> player: {"type":"launch"} | {"type":"stop"} |
++//                       {"type":"message","source":ID,"ns":NS,"data":"<json>"}
++//   player -> receiver: {"type":"message","destination":ID|"*","ns":NS,"data":"<json>"}
++// Only active when the TITANS_MEDIA_SOCKET environment variable names the
++// socket; otherwise nothing is registered and the receiver behaves as upstream.
++
++#ifndef CAST_STANDALONE_RECEIVER_MEDIA_RELAY_APPLICATION_H_
++#define CAST_STANDALONE_RECEIVER_MEDIA_RELAY_APPLICATION_H_
++
++#include <atomic>
++#include <memory>
++#include <string>
++#include <thread>
++#include <vector>
++
++#include "cast/common/public/message_port.h"
++#include "cast/receiver/application_agent.h"
++#include "platform/api/task_runner.h"
++
++namespace openscreen::cast {
++
++class MediaRelayApplication final : public ApplicationAgent::Application,
++                                    public MessagePort::Client {
++ public:
++  MediaRelayApplication(TaskRunner& task_runner, ApplicationAgent& agent);
++  ~MediaRelayApplication() final;
++
++  // ApplicationAgent::Application overrides.
++  const std::vector<std::string>& GetAppIds() const final;
++  bool Launch(const std::string& app_id,
++              const json::Value& app_params,
++              MessagePort* message_port) final;
++  std::string GetSessionId() final;
++  std::string GetDisplayName() final;
++  std::vector<std::string> GetSupportedNamespaces() final;
++  void Stop() final;
++
++  // MessagePort::Client overrides.
++  void OnMessage(const std::string& source_id,
++                 const std::string& message_namespace,
++                 const std::string& message) final;
++  void OnError(const Error& error) final;
++  const std::string& source_id() final;
++
++ private:
++  void ReadLoop(int fd, std::shared_ptr<std::atomic_bool> alive);
++  void HandlePlayerLine(const std::string& line);
++  bool WriteLine(const std::string& line);
++  void CloseSocket();
++
++  TaskRunner& task_runner_;
++  ApplicationAgent& agent_;
++  const std::string socket_path_;
++  const std::vector<std::string> app_ids_;
++  std::string source_id_;  // transportId for the current launch
++  bool registered_ = false;
++
++  MessagePort* port_ = nullptr;  // non-null while launched
++  std::string session_id_;
++  int fd_ = -1;
++  std::shared_ptr<std::atomic_bool> alive_;  // shared with the reader thread
++  std::thread reader_;
++};
++
++}  // namespace openscreen::cast
++
++#endif  // CAST_STANDALONE_RECEIVER_MEDIA_RELAY_APPLICATION_H_

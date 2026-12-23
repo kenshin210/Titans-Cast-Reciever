@@ -1,0 +1,96 @@
+diff --git a/native/castbridge/daemon.cc b/native/castbridge/daemon.cc
+index 3b789ba..3749ef7 100644
+--- a/native/castbridge/daemon.cc
++++ b/native/castbridge/daemon.cc
+@@ -426,6 +426,7 @@ bool HandleMediaLoad(IpcServer& server,
+   req.text_language = text_language;
+   req.app_id = args.get("appId", "").asString();
+   const Json::Value id = (*resp)["id"];
++  media.SetDeveloperCertificate(DeveloperCertificateFor(lister, ip));
+   media.LoadAsync(ip, req, [&server, conn, id](bool ok, const std::string& e) {
+     Json::Value r(Json::objectValue);
+     r["id"] = id;
+diff --git a/native/castbridge/media_controller.cc b/native/castbridge/media_controller.cc
+index 2f1a06d..3572bae 100644
+--- a/native/castbridge/media_controller.cc
++++ b/native/castbridge/media_controller.cc
+@@ -57,7 +57,7 @@ void MediaController::LoadAsync(std::string ip,
+       last_endpoint_ = endpoint;
+       client_.reset();
+       client_ = std::make_unique<MediaReceiverClient>(
+-          task_runner_, openscreen::cast::CastTrustStore::Create(),
++          task_runner_, MakeTrustStore(),
+           [this, epoch](const MediaStatus& s) {
+             if (epoch == epoch_)
+               OnStatusUpdate(s);
+@@ -171,7 +171,7 @@ void MediaController::ScheduleReconnect(uint64_t epoch) {
+           return;
+         const uint64_t attempt = ++epoch_;
+         client_ = std::make_unique<MediaReceiverClient>(
+-            task_runner_, openscreen::cast::CastTrustStore::Create(),
++            task_runner_, MakeTrustStore(),
+             [this, attempt](const MediaStatus& s) {
+               if (attempt == epoch_)
+                 OnStatusUpdate(s);
+@@ -258,4 +258,22 @@ double MediaController::EstimatedPositionLocked() const {
+   return position;
+ }
+ 
++void MediaController::SetDeveloperCertificate(std::string path) {
++  std::lock_guard<std::mutex> lock(mutex_);
++  developer_certificate_ = std::move(path);
++}
++
++std::unique_ptr<openscreen::cast::TrustStore> MediaController::MakeTrustStore() {
++  std::string path;
++  {
++    std::lock_guard<std::mutex> lock(mutex_);
++    path = developer_certificate_;
++  }
++  if (!path.empty()) {
++    if (auto store = openscreen::cast::TrustStore::CreateInstanceFromPemFile(path))
++      return store;
++  }
++  return openscreen::cast::CastTrustStore::Create();
++}
++
+ }  // namespace castbridge
+diff --git a/native/castbridge/media_controller.h b/native/castbridge/media_controller.h
+index 72c0046..5f82309 100644
+--- a/native/castbridge/media_controller.h
++++ b/native/castbridge/media_controller.h
+@@ -13,6 +13,7 @@
+ #include <string>
+ 
+ #include "cast/castbridge/media_receiver_client.h"
++#include "cast/common/public/trust_store.h"
+ #include "platform/api/task_runner.h"
+ #include "platform/api/time.h"
+ 
+@@ -34,6 +35,10 @@ class MediaController {
+   // Fired when the active state changes (start / stop / natural end).
+   void set_on_change(std::function<void()> cb) { on_change_ = std::move(cb); }
+ 
++  // PEM root to trust instead of Google's Cast root for the next LoadAsync
++  // (and its reconnects); "" restores the default. Titans patch.
++  void SetDeveloperCertificate(std::string path);
++
+   void LoadAsync(std::string ip, LoadRequest request, Completion done);
+   void ControlAsync(std::string cmd, double value, Completion done);
+   void StopAsync(Completion done);
+@@ -56,6 +61,7 @@ class MediaController {
+   void ScheduleReconnect(uint64_t epoch);
+   // Requires mutex_.
+   double EstimatedPositionLocked() const;
++  std::unique_ptr<openscreen::cast::TrustStore> MakeTrustStore();
+ 
+   openscreen::TaskRunner& task_runner_;
+   StatusBroadcast on_status_;
+@@ -77,6 +83,7 @@ class MediaController {
+   openscreen::IPEndpoint last_endpoint_;
+   std::string last_app_session_;
+   int last_media_session_ = 0;
++  std::string developer_certificate_;  // guarded by mutex_
+ };
+ 
+ }  // namespace castbridge

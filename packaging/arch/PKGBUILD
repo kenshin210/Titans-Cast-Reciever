@@ -1,0 +1,53 @@
+# Maintainer: Titans Cast Receiver developers
+#
+# Local package built from this source tree:
+#   cd packaging/arch && makepkg -si
+# build() fetches and compiles Google's Open Screen receiver (pinned in
+# scripts/bootstrap_openscreen.sh), so it needs network access and ~3 GB of
+# disk for the Chromium toolchain; it is cached in third_party/ between builds.
+pkgname=titans-cast-receiver
+pkgver=0.2.0
+pkgrel=1
+pkgdesc="Google Cast receiver for Linux desktops (Chrome tab/desktop casting via Open Screen)"
+arch=('x86_64')
+url="https://chromium.googlesource.com/openscreen"
+license=('custom' 'BSD-3-Clause')
+depends=('openssl' 'ffmpeg' 'sdl2' 'libpulse' 'avahi' 'python')
+optdepends=(
+  'python-pyqt6: system tray controller (titans-cast-tray)'
+  'mpv: plays videos cast to the Default Media Receiver ("cast this video")'
+  'firefox: opens the YouTube TV interface when the YouTube phone app casts over DIAL'
+  'google-chrome: casting sender (start with --cast-developer-certificate-path)'
+  'chromium: casting sender (start with --cast-developer-certificate-path)'
+)
+makedepends=('cmake' 'git' 'ninja' 'pkgconf' 'python')
+options=('!lto' '!debug')
+source=()
+sha256sums=()
+
+_srcroot() { realpath "${startdir}/../.."; }
+
+build() {
+  local root
+  root="$(_srcroot)"
+  "${root}/scripts/bootstrap_openscreen.sh"
+  cmake -S "${root}" -B "${srcdir}/build" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    -DBUILD_TESTS=ON
+  cmake --build "${srcdir}/build" -j"$(nproc)"
+}
+
+check() {
+  ctest --test-dir "${srcdir}/build" --output-on-failure
+}
+
+package() {
+  local root
+  root="$(_srcroot)"
+  DESTDIR="${pkgdir}" cmake --install "${srcdir}/build"
+  install -Dm644 "${root}/README.md" "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+  install -Dm644 "${root}/START_GUIDE.md" "${pkgdir}/usr/share/doc/${pkgname}/START_GUIDE.md"
+  install -Dm644 "${root}/third_party/openscreen-src/openscreen/LICENSE" \
+    "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE.openscreen"
+}
