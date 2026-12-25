@@ -77,6 +77,8 @@ std::string OpenScreenReceiver::locateExecutable(const std::string& configuredPa
         if (!exeDir.empty()) {
             candidates.push_back(exeDir + "/../lib/titans-cast-receiver/cast_receiver");
             candidates.push_back(exeDir + "/cast_receiver");
+            // The source folder this program was built in, also after it was moved.
+            candidates.push_back(exeDir + "/../third_party/openscreen-src/openscreen/out/Release/cast_receiver");
         }
 #ifdef TITANS_OPENSCREEN_BUILD_PATH
         candidates.emplace_back(TITANS_OPENSCREEN_BUILD_PATH);

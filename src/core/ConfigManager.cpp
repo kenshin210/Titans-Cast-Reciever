@@ -16,6 +16,36 @@ namespace titans::core {
 
 namespace {
 
+constexpr const char* kSocketName = "titans-cast-receiver";
+constexpr const char* kCertFolder = "/titans-cast-receiver/certs";
+
+// True for a socket path earlier versions wrote by themselves. It names the user
+// and session of that time, so it can be wrong on another PC.
+bool isGeneratedSocketPath(const std::string& path) {
+    const std::string name = kSocketName;
+    auto between = [&](const std::string& prefix, const std::string& suffix) {
+        if (path.size() <= prefix.size() + suffix.size() || path.compare(0, prefix.size(), prefix) != 0 ||
+            path.compare(path.size() - suffix.size(), suffix.size(), suffix) != 0) {
+            return false;
+        }
+        return std::all_of(path.begin() + static_cast<std::ptrdiff_t>(prefix.size()),
+                           path.end() - static_cast<std::ptrdiff_t>(suffix.size()),
+                           [](unsigned char c) { return std::isdigit(c) != 0; });
+    };
+    return between("/run/user/", "/" + name + ".sock") || between("/tmp/" + name + "-", ".sock");
+}
+
+// True for the certificate folder of a home that is not on this PC.
+bool isForeignCertDir(const std::string& path) {
+    const std::string suffix = std::string("/.config") + kCertFolder;
+    if (path.size() <= suffix.size() ||
+        path.compare(path.size() - suffix.size(), suffix.size(), suffix) != 0) {
+        return false;
+    }
+    std::error_code ec;
+    return !std::filesystem::exists(path.substr(0, path.size() - suffix.size()), ec) && !ec;
+}
+
 bool isValidInterfaceName(const std::string& name) {
     if (name.empty() || name.size() > 32) {
         return false;
@@ -56,8 +86,9 @@ util::Json ReceiverConfig::toJson() const {
     obj["network_interface"] = networkInterface;
     obj["cast_port"] = static_cast<int>(castPort);
     obj["streaming_udp_port"] = static_cast<int>(streamingUdpPort);
-    obj["ipc_socket_path"] = ipcSocketPath;
-    obj["cert_dir"] = certDir;
+    // The defaults depend on the user and session: "" means they are looked up at every start.
+    obj["ipc_socket_path"] = ipcSocketPath == ConfigManager::defaultIpcSocketPath() ? "" : ipcSocketPath;
+    obj["cert_dir"] = certDir == ConfigManager::defaultCertDir() ? "" : certDir;
     obj["audio_enabled"] = audioEnabled;
     obj["video_enabled"] = videoEnabled;
     obj["audio_device"] = audioDevice;
@@ -321,6 +352,8 @@ ConfigLoadResult ConfigManager::loadFromJson(const util::Json& rawJson) {
     readUint16("streaming_udp_port", cfg.streamingUdpPort);
     readString("ipc_socket_path", cfg.ipcSocketPath, true);
     readString("cert_dir", cfg.certDir, true);
+    if (isGeneratedSocketPath(cfg.ipcSocketPath)) cfg.ipcSocketPath = defaultIpcSocketPath();
+    if (isForeignCertDir(cfg.certDir)) cfg.certDir = defaultCertDir();
     readBool("audio_enabled", cfg.audioEnabled);
     readBool("video_enabled", cfg.videoEnabled);
     readString("audio_device", cfg.audioDevice);

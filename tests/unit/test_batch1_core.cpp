@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -265,6 +266,33 @@ void testInvalidRuntimeDirFallsBackForIpc() {
     }
 }
 
+// A config made on one PC, or by another user, must also work on the next one.
+void testConfigWorksOnAnotherComputer() {
+    const Json saved = ConfigManager::defaults().toJson();
+    assert(saved.at("ipc_socket_path").asString().empty());
+    assert(saved.at("cert_dir").asString().empty());
+
+    const std::filesystem::path file = std::filesystem::temp_directory_path() / "titans_batch1_moved_cfg.json";
+    const auto load = [&](const std::string& socket, const std::string& certs) {
+        std::ofstream(file) << R"({"schema_version": 1, "ipc_socket_path": ")" << socket
+                            << R"(", "cert_dir": ")" << certs << "\"}";
+        ConfigManager cm;
+        const ConfigLoadResult loaded = cm.loadFromFile(file);
+        assert(loaded.ok);
+        return loaded.config;
+    };
+    for (const char* old : {"/run/user/4242/titans-cast-receiver.sock", "/tmp/titans-cast-receiver-4242.sock", ""}) {
+        const auto moved = load(old, "/home/nobody-here/.config/titans-cast-receiver/certs");
+        assert(moved.ipcSocketPath == ConfigManager::defaultIpcSocketPath());
+        assert(moved.certDir == ConfigManager::defaultCertDir());
+    }
+    const auto chosen = load("/run/user/4242/mine.sock", "/srv/certs");
+    assert(chosen.ipcSocketPath == "/run/user/4242/mine.sock");
+    assert(chosen.certDir == "/srv/certs");
+    std::filesystem::remove(file);
+    std::cout << "[PASS] testConfigWorksOnAnotherComputer\n";
+}
+
 void testMetricsSnapshot() {
     Metrics metrics;
     metrics.recordSessionStarted();
@@ -301,6 +329,7 @@ int main() {
     testStateMachineTransitionsGuardsAndTimeouts();
     testConfigManagerValidationMigrationAndAtomicSave();
     testInvalidRuntimeDirFallsBackForIpc();
+    testConfigWorksOnAnotherComputer();
     testMetricsSnapshot();
     std::cout << "ALL BATCH 1 CORE UNIT TESTS PASSED.\n";
     return 0;

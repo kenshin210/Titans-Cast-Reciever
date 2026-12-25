@@ -2,7 +2,9 @@
 import argparse
 import json
 import os
+import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -82,6 +84,25 @@ def project_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
+def openscreen_missing(config_path: Path | None) -> bool:
+    """True when this source folder has no Open Screen receiver, which does the casting."""
+    root = project_root()
+    if (root / "third_party/openscreen-src/openscreen/out/Release/cast_receiver").is_file():
+        return False
+    if shutil.which("cast_receiver") or os.environ.get("TITANS_OPENSCREEN_RECEIVER"):
+        return False
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8")) if config_path else {}
+    except (OSError, ValueError):
+        return True
+    if not isinstance(config, dict):
+        return True
+    path = config.get("openscreen_receiver_path")
+    return config.get("backend") != "native" and not (
+        isinstance(path, str) and path and Path(path).expanduser().is_file()
+    )
+
+
 def receiver_command(
     config_path: Path | None, explicit_receiver: str | None
 ) -> tuple[list[str], bool]:
@@ -91,8 +112,12 @@ def receiver_command(
         shutil.which("titans-cast-receiver"),
         str(root / "build" / "titans-cast-receiver"),
     ]
+    local_binary = root / "build" / "titans-cast-receiver"
+    can_build = (root / "scripts/build.sh").is_file()
     for candidate in candidates:
         if not candidate or not Path(candidate).is_file():
+            continue
+        if candidate == str(local_binary) and can_build and openscreen_missing(config_path):
             continue
         try:
             check = subprocess.run(
@@ -107,8 +132,7 @@ def receiver_command(
             return [candidate, *config_args], False
     if explicit_receiver:
         raise FileNotFoundError(f"Receiver executable cannot run: {explicit_receiver}")
-    if (root / "CMakeLists.txt").is_file() and shutil.which("cmake"):
-        local_binary = root / "build" / "titans-cast-receiver"
+    if can_build:
         return [str(local_binary), *config_args], True
     raise FileNotFoundError(
         "Cannot run a receiver binary and cannot build from source. "
@@ -134,6 +158,7 @@ class ReceiverTray:
         self.log_path = state_home / "titans-cast-receiver/receiver.log"
         self.build_process: QProcess | None = None
         self.build_output = bytearray()
+        self.build_step = ""
         self.tray = QSystemTrayIcon(
             QIcon.fromTheme(
                 "video-display",
@@ -203,7 +228,7 @@ class ReceiverTray:
         except (OSError, ValueError, json.JSONDecodeError):
             process_running = self.process is not None and self.process.poll() is None
             if self.build_process is not None:
-                state = "Receiver: building for this system…"
+                state = f"Receiver: setting up… {self.build_step}".rstrip()
             elif process_running:
                 state = "Receiver: starting…"
             elif self.process is not None:
@@ -275,22 +300,39 @@ class ReceiverTray:
         self.build_process.errorOccurred.connect(self.build_process_error)
         self.tray.showMessage(
             "Titans Cast",
-            "Bundled executable is incompatible; building for this system…",
+            "Setting up the receiver on this PC. The first time this downloads about "
+            "7.5 GB and takes 5 to 30 minutes; it starts by itself when it is ready.",
             QSystemTrayIcon.MessageIcon.Information,
         )
+        # In the background: the PC stays usable while it builds.
+        # A session of its own, so that cancel_build() can end all its programs.
         self.build_process.start(
-            "cmake",
-            [
-                "-S", str(self.root),
-                "-B", str(self.root / "build"),
-                "-DCMAKE_BUILD_TYPE=Release",
-            ],
+            "setsid", ["nice", "-n", "15", "bash", str(self.root / "scripts/build.sh")]
         )
+
+    def cancel_build(self) -> None:
+        """Stop a running setup; the next start carries on where it stopped."""
+        process, self.build_process = self.build_process, None
+        if process is None or process.state() == QProcess.ProcessState.NotRunning:
+            return
+        process.finished.disconnect(self.finish_build_step)
+        process.errorOccurred.disconnect(self.build_process_error)
+        try:
+            os.killpg(process.processId(), signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
+        process.waitForFinished(5000)
 
     def collect_build_output(self) -> None:
         if self.build_process is None:
             return
-        self.build_output.extend(bytes(self.build_process.readAllStandardOutput()))
+        text = bytes(self.build_process.readAllStandardOutput())
+        self.build_output.extend(text)
+        for line in text.decode(errors="replace").splitlines():
+            if line.startswith("[Titans] "):
+                self.build_step = line.removeprefix("[Titans] ")[:60]
+            elif match := re.match(r"\[(\d+)/(\d+)\] ", line):
+                self.build_step = f"building {match[1]} of {match[2]}"
         if len(self.build_output) > 12000:
             del self.build_output[:-12000]
 
@@ -310,21 +352,15 @@ class ReceiverTray:
             QMessageBox.critical(
                 None,
                 "Titans Cast build failed",
-                "Could not configure/build the receiver. Check dependencies and try "
-                f"scripts/build.sh manually.\n\n{output}",
+                "Could not set up the receiver. Check the internet connection, then "
+                "press Start Receiver to carry on where it stopped, or run "
+                f"bash scripts/setup.sh in a terminal.\n\n{output}",
             )
             self.refresh_status()
             return
 
         if self.build_process is None:
             return
-        if self.build_process.program() == "cmake" and "-S" in self.build_process.arguments():
-            self.build_process.start(
-                "cmake",
-                ["--build", str(self.root / "build"), "--parallel", "2"],
-            )
-            return
-
         self.build_process = None
         self.needs_build = False
         self.command[0] = str(self.root / "build/titans-cast-receiver")
@@ -346,6 +382,10 @@ class ReceiverTray:
         self.refresh_status()
 
     def stop_receiver_and_exit(self) -> None:
+        if self.build_process is not None:
+            self.cancel_build()
+            self.app.quit()
+            return
         try:
             response = send_command("stop")
             if not response.get("ok"):
