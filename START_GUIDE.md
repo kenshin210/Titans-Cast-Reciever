@@ -2,15 +2,25 @@
 
 ## 1. One-time setup
 
+**With Titans Shell** there is nothing to do: it downloads, builds and starts the
+receiver by itself.
+
+**Without it**, on Arch Linux, one command does everything on a new PC:
+
 ```bash
-./scripts/install_arch_dependencies.sh   # needs sudo; installs ffmpeg, sdl2, avahi, ...
-sudo systemctl enable --now avahi-daemon # if the script says it isn't running
-./scripts/bootstrap_openscreen.sh        # builds Open Screen into third_party/ (no sudo)
-./scripts/build.sh
+bash scripts/setup.sh              # add --autostart to start it at every login
 ```
 
-`bootstrap_openscreen.sh` downloads Google's Chromium build tools (about
-3 GB) the first time. Later runs reuse them.
+It installs the missing packages (this is the only time it asks for your
+password), turns on avahi-daemon, downloads and builds Google's Open Screen into
+`third_party/`, builds Titans and starts it. The first time this takes 5 to 30
+minutes and about 7.5 GB. If it is interrupted, run it again: it carries on where
+it stopped, and finished parts are skipped.
+
+Double-clicking `Start-Titans-Cast-Receiver.desktop` does the same when something
+is missing. The single steps are `scripts/install_arch_dependencies.sh`,
+`scripts/bootstrap_openscreen.sh` and `scripts/build.sh` (which runs the second one
+when it is needed).
 
 ## 2. Start the receiver
 

@@ -30,7 +30,7 @@ _srcroot() { realpath "${startdir}/../.."; }
 build() {
   local root
   root="$(_srcroot)"
-  "${root}/scripts/bootstrap_openscreen.sh"
+  bash "${root}/scripts/bootstrap_openscreen.sh"
   cmake -S "${root}" -B "${srcdir}/build" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX=/usr \

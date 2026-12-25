@@ -2,7 +2,7 @@
 
 Start with `titans-cast-ctl status` (or **Show Status** in the tray). It shows the state, the last error and the certificate path. `titans-cast-ctl --json status` also shows the last 20 lines of `cast_receiver` output.
 
-**`Open Screen cast_receiver not found`**: run `scripts/bootstrap_openscreen.sh`, or set `openscreen_receiver_path` in the config, or the `TITANS_OPENSCREEN_RECEIVER` environment variable.
+**`Open Screen cast_receiver not found`**: the third-party part was not built on this PC. Run `bash scripts/setup.sh`, or set `openscreen_receiver_path` in the config, or the `TITANS_OPENSCREEN_RECEIVER` environment variable.
 
 **`No usable network interface`**: set `network_interface` in `~/.config/titans-cast-receiver/config.json` to the LAN interface shown by `ip -br addr`, for example `enp5s0` or `wlan0`.
 

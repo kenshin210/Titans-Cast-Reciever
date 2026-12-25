@@ -5,7 +5,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [ ! -d "${ROOT_DIR}/build" ]; then
-    "${ROOT_DIR}/scripts/build.sh" Debug
+    bash "${ROOT_DIR}/scripts/build.sh" Debug --no-openscreen
 else
     cmake --build "${ROOT_DIR}/build" -j"$(nproc)"
 fi

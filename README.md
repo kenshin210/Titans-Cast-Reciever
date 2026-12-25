@@ -33,12 +33,14 @@ started with Titans' developer certificate (see
 ## Quick start (Arch Linux)
 
 ```bash
-./scripts/install_arch_dependencies.sh      # system packages (sudo)
-./scripts/bootstrap_openscreen.sh           # fetch + build Open Screen (~10 min first time)
-./scripts/build.sh                          # build Titans
-./scripts/run_tests.sh                      # unit tests
-python3 src/integration/titans_cast_tray.py # tray app; starts the receiver
+bash scripts/setup.sh       # everything: packages, Open Screen, Titans; then starts the receiver
+bash scripts/run_tests.sh   # unit tests (only for development)
 ```
+
+Setup asks nothing except the administrator password when packages are missing.
+The first time it takes 5 to 30 minutes and about 7.5 GB. With
+[Titans Shell](https://github.com/kenshin210/Titans_Shell) you don't need it: the
+shell sets the receiver up by itself.
 
 Then follow [START_GUIDE.md](START_GUIDE.md) to start Chrome so it trusts the
 receiver, and cast.

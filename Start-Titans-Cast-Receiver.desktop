@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=Start Titans Cast Receiver
-Comment=Start the receiver and show its system tray controls
-Exec=python3 -c "import os,sys,subprocess; os.chdir(os.path.dirname(sys.argv[1])); subprocess.run([sys.executable,'src/integration/titans_cast_tray.py'])" %k
+Comment=Start the receiver and show its system tray controls (sets it up first on a new PC)
+Exec=python3 -c "import os,sys,subprocess; os.chdir(os.path.dirname(sys.argv[1])); subprocess.run(['bash','scripts/start.sh'])" %k
 Icon=video-display
 Terminal=false
 Categories=AudioVideo;

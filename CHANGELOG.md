@@ -4,6 +4,8 @@ All notable changes to **Titans Cast Receiver** will be documented in this file.
 
 ## [Unreleased]
 ### Added
+- **Setup without any steps by hand:** `scripts/setup.sh` installs the packages, builds Open Screen and Titans, and starts the receiver. `Start-Titans-Cast-Receiver.desktop` (through the new `scripts/start.sh`) and `scripts/build.sh` fetch and build the third-party part when it is missing, instead of only saying so.
+- `scripts/bootstrap_openscreen.sh` tries broken-off downloads again, repairs half-finished ones, uses fewer compiler processes on PCs with little memory, builds again when a system update replaced FFmpeg or SDL, and ends at once when nothing has to be done (`--force` builds anyway).
 - Firefox screen mirroring via a patched Castbridge (`scripts/setup_firefox_casting.sh`, `packaging/castbridge/`).
 - Default Media Receiver (`CC1AD845`, "cast this video"). A small Open Screen patch (`packaging/openscreen/`, applied by `bootstrap_openscreen.sh`) relays the media namespace to Titans over a Unix socket, and Titans plays the video with mpv (`src/media/CastMediaSession`, `MpvPlayer`, `MediaPlayerService`). Only http(s) URLs are accepted. New config keys: `media_player`, `mpv_path`. `fullscreen`, `display_index`, `audio_device` and `hardware_decode` now apply to cast videos.
 - Castbridge patch 0002: its "cast this video" client trusts Titans too.
@@ -11,7 +13,11 @@ All notable changes to **Titans Cast Receiver** will be documented in this file.
 - **Titans Cast Android app** (`android/titans-cast`): Share → Titans Cast for links and gallery videos, with a remote and notification controls. It has its own Cast sender (like VLC), since Android's Cast button only lists Google-certified devices. Built without Gradle by `scripts/build_android_app.sh`, after `scripts/setup_android_sdk.sh` fetches a pinned minimal SDK. Desktop tests in `scripts/test_android_app.sh`.
 - `titans-cast-ctl status` and the tray show what is playing.
 - **DIAL server (smart-TV mode)** (`src/discovery/DialServer`, `src/media/YouTubeTvApp`): SSDP discovery and the DIAL 2.1 launch API, so the YouTube phone app can cast to Titans. A launch opens YouTube's TV interface full-screen in a dedicated Firefox profile that identifies as a TV. Requests from web pages need an allow-listed `Origin`, `dial_data` is accepted only from this machine, and SSDP replies only go to the local subnet. New config keys: `dial_enabled`, `dial_port`, `browser_path`. Tests in `tests/unit/test_dial.cpp`.
+### Fixed
+- The first run wrote the socket and certificate paths of the current user and session into the config. They are now looked up at every start, so a config also works for another user or on another PC; such paths in existing configs are replaced.
+- A source folder that was moved or renamed after building finds its Open Screen receiver.
 ### Changed
+- `scripts/install_arch_dependencies.sh` installs only what is missing, without questions, keeps an existing PulseAudio, and turns on avahi-daemon.
 - The idle certificate rotation no longer restarts `cast_receiver` while a video is playing.
 
 ## [0.2.0] - 2026-12-16

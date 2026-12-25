@@ -1,5 +1,7 @@
 # Build guide (Arch Linux)
 
+`bash scripts/setup.sh` does all of this in one go. The single steps:
+
 ```bash
 ./scripts/install_arch_dependencies.sh     # packages, see the script for the list
 ./scripts/bootstrap_openscreen.sh          # Open Screen cast_receiver into third_party/
